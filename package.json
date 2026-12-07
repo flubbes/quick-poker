@@ -19,7 +19,7 @@
     "express-rate-limit": "8.7.5",
     "helmet": "8.3.0",
     "socket.io": "4.8.4",
-    "vue": "3.5.46"
+    "vue": "3.5.47"
   },
   "devDependencies": {
     "@types/express": "5.0.6",
