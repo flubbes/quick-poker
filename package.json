@@ -19,7 +19,7 @@
     "express-rate-limit": "8.7.5",
     "helmet": "8.3.0",
     "socket.io": "4.8.4",
-    "vue": "3.5.46"
+    "vue": "3.5.47"
   },
   "devDependencies": {
     "@types/express": "5.0.6",
@@ -27,7 +27,7 @@
     "@types/supertest": "7.2.1",
     "@vue/test-utils": "2.6.0",
     "jsdom": "31.0.1",
-    "oxfmt": "0.81.0",
+    "oxfmt": "0.82.0",
     "socket.io-client": "4.8.4",
     "supertest": "7.3.2",
     "tsx": "4.23.15",
