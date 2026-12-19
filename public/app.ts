@@ -1,3 +1,5 @@
+import { version } from "../package.json";
+
 type SocketInstance = import("socket.io-client").Socket;
 
 /** How often the client tells the server it is still alive. */
@@ -68,6 +70,7 @@ interface LobbyState {
 }
 
 interface AppData {
+  version: string;
   state: LobbyState | null;
   myId: string | null;
   currentLobbyId: string;
@@ -93,6 +96,7 @@ interface AppData {
 export const appOptions = {
   data(): AppData {
     return {
+      version,
       state: null,
       myId: null,
       currentLobbyId: "",

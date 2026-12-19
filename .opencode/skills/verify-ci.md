@@ -23,4 +23,4 @@ Run the full CI pipeline locally using `act` before pushing or opening a pull re
 
 - If `act` complains about missing Docker, start Docker Desktop or your local Docker daemon.
 - To run only the single CI job: `act push -j ci`
-- The `act-event.json` payload sets `"act": true` so that future release jobs (Stage 2) are skipped during local runs.
+- The `act-event.json` payload sets `"act": true` so the release-please workflow (`.github/workflows/release.yml`) is skipped during local runs.
