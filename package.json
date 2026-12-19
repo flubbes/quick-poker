@@ -4,9 +4,9 @@
   "description": "Single-container planning poker app",
   "main": "dist/src/server.js",
   "scripts": {
-    "start": "esbuild public/app.ts --outfile=public/app.js --format=iife && tsx src/server.ts",
-    "build": "tsc && esbuild public/app.ts --outfile=public/app.js --format=iife",
-    "dev": "esbuild public/app.ts --outfile=public/app.js --format=iife && tsx src/server.ts",
+    "start": "esbuild public/app.ts --bundle --outfile=public/app.js --format=iife && tsx src/server.ts",
+    "build": "tsc && esbuild public/app.ts --bundle --outfile=public/app.js --format=iife",
+    "dev": "esbuild public/app.ts --bundle --outfile=public/app.js --format=iife && tsx src/server.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.check.json && tsc -p tsconfig.public.json",

@@ -52,6 +52,8 @@ Notes:
 - The running server keeps serving its in-memory code. After a `git pull`, `git merge`, or PR merge, restart the server to pick up changes.
 - **Dockerfile Node version must match `.node-version`** — when bumping the Node version, update both `.node-version` and the image tag in `Dockerfile:1`. A mismatch between the two means the container runs a different runtime than development/CI.
 - **Do not re-enable `upgrade-insecure-requests` in Helmet's CSP** — self-hosting defaults to plain HTTP, so browsers would upgrade the CSS/JS/Socket.IO assets to HTTPS and fail to load.
+- **Never bump the app version by hand** — `package.json` is the single source of truth and release-please updates it, `CHANGELOG.md`, and `.release-please-manifest.json`; see [Releases](#releases).
+- **Release PRs do not run CI when opened with `GITHUB_TOKEN`** — GitHub suppresses workflows on PRs created by the built-in token. Add a `RELEASE_PLEASE_TOKEN` secret (PAT) to run CI on release PRs; the workflow uses it automatically when present. The repository setting "Allow GitHub Actions to create and approve pull requests" must stay enabled.
 
 ## Requirements
 
@@ -121,6 +123,7 @@ For the full design rationale and trade-offs, see
 3. Cards show a placeholder (`?` or `✓`) while hidden, actual value when revealed.
 4. Own card is visually distinguished.
 5. PO participants are visually distinguished (e.g., border color).
+6. The current app version is shown small in the footer.
 
 ### Browser Compatibility
 
@@ -192,3 +195,13 @@ fix: prevent PO from submitting estimates
 ```
 
 **Do not** create commits without a semantic prefix. If unsure, default to `chore:`.
+
+## Releases
+
+Releases are automated with [release-please](https://github.com/googleapis/release-please) through `.github/workflows/release.yml`, configured in `release-please-config.json` and `.release-please-manifest.json`.
+
+1. `package.json` is the single source of truth for the app version; the frontend imports it at build time and shows it small in the footer.
+2. Every push to `main` runs release-please. It opens or updates a release PR containing `CHANGELOG.md` and the version bump derived from the Conventional Commits since the last release (`feat` → minor, `fix` → patch, breaking change → major).
+3. Merging the release PR makes release-please create the `vX.Y.Z` tag and GitHub release from that commit.
+4. The workflow prefers `secrets.RELEASE_PLEASE_TOKEN` (PAT) so CI runs on release PRs; without it, it falls back to the built-in `GITHUB_TOKEN` (see Known Gotchas).
+5. `bootstrap-sha` in `release-please-config.json` starts changelog generation at the first release-please rollout; it is ignored after the first release PR is merged.

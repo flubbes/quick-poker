@@ -49,6 +49,15 @@ The app runs on `http://localhost:3000`. A new lobby is created on every visit.
 
 The server does **not** hot-reload. Restart with `npm start` after code changes to pick them up.
 
+### Releases
+
+Releases are automated with
+[release-please](https://github.com/googleapis/release-please). Commits merged to
+`main` follow Conventional Commits, so release-please keeps a release PR open
+with the next version and `CHANGELOG.md` entries. Merge that PR to create the
+`vX.Y.Z` tag and GitHub release. The running app shows the current `package.json`
+version small in the footer.
+
 Before opening a PR, run:
 
 ```bash

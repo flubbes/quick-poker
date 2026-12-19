@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { readFileSync } from "fs";
 import { resolve } from "path";
+import { version as appVersion } from "../package.json";
 
 interface MockSocket {
   id: string;
@@ -136,6 +137,15 @@ describe("Frontend", () => {
   // ========================================================================
   // MOUNT & JOIN
   // ========================================================================
+
+  it("shows the app version small in the footer", async () => {
+    const appOptions = await loadAppOptions();
+    const wrapper = mount(appOptions);
+    await flushPromises();
+
+    expect(wrapper.find("footer .version").text()).toBe(`v${appVersion}`);
+    wrapper.unmount();
+  });
 
   it("mounts and emits join on mounted with a stable userId", async () => {
     const appOptions = await loadAppOptions();
