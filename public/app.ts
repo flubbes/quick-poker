@@ -16,7 +16,8 @@ const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 15000;
 /** Relative jitter applied to the backoff so clients do not retry in lockstep. */
 const RECONNECT_JITTER = 0.2;
-const UUID_PATTERN = /^[0-9a-f-]{36}$/i;
+const NAME_UPDATE_DEBOUNCE_MS = 300;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Presence = "active" | "away" | "offline";
 
@@ -62,10 +63,8 @@ interface Participant {
 
 interface LobbyState {
   lobbyId: string;
-  id: string;
   revealed: boolean;
   participants: Participant[];
-  canReveal: boolean;
 }
 
 interface AppData {
@@ -77,6 +76,7 @@ interface AppData {
   showSettings: boolean;
   rateLimitMsg: string | null;
   rateLimitTimer: ReturnType<typeof setTimeout> | null;
+  nameUpdateTimer: ReturnType<typeof setTimeout> | null;
   heartbeatInterval: ReturnType<typeof setInterval> | null;
   socket: SocketInstance | null;
   disconnected: boolean;
@@ -101,6 +101,7 @@ export const appOptions = {
       showSettings: false,
       rateLimitMsg: null,
       rateLimitTimer: null,
+      nameUpdateTimer: null,
       heartbeatInterval: null,
       socket: null,
       disconnected: false,
@@ -135,10 +136,13 @@ export const appOptions = {
       transports: ["websocket", "polling"],
     });
     this.socket = socket;
-    const lobbyId = location.hash.slice(1);
+    const initialLobbyId = location.hash.slice(1);
     const userId = getUserId();
     const sessionId = getSessionId();
 
+    let pendingLobbyId: string | null = initialLobbyId;
+    let joinErrorShown = false;
+    let joinRetryOnly = false;
     let reconnectAttempt = 0;
 
     const nextReconnectDelay = (): number => {
@@ -159,9 +163,21 @@ export const appOptions = {
       this.reconnectCountdown = 0;
     };
 
+    const markHealthy = () => {
+      if (this.disconnectTimer !== null) {
+        clearTimeout(this.disconnectTimer);
+        this.disconnectTimer = null;
+      }
+      stopReconnectCountdown();
+      this.disconnected = false;
+      joinRetryOnly = false;
+      reconnectAttempt = 0;
+    };
+
     /**
      * Single retry loop with exponential backoff. It keeps running until the
-     * socket connects again; the banner is controlled separately.
+     * socket connects and the lobby join succeeds; the banner is controlled
+     * separately.
      */
     const startReconnectCountdown = () => {
       if (this.destroyed) return;
@@ -178,7 +194,14 @@ export const appOptions = {
         this.reconnectCountdown = Math.max(1, Math.ceil(remaining / 1000));
         if (remaining > 0) return;
         stopReconnectCountdown();
-        socket.connect();
+        if (!socket.connected) {
+          joinRetryOnly = false;
+          socket.connect();
+        } else if (joinRetryOnly && pendingLobbyId !== null) {
+          joinLobby(pendingLobbyId);
+        } else {
+          socket.connect();
+        }
         // The attempt is in flight — arm the next one in case it fails.
         startReconnectCountdown();
       }, 1000);
@@ -214,6 +237,7 @@ export const appOptions = {
       if (!socket.connected) return;
       socket.timeout(HEARTBEAT_ACK_TIMEOUT_MS).emit("heartbeat", (err: Error | null) => {
         if (!err || this.destroyed) return;
+        joinRetryOnly = false;
         socket.disconnect();
         startReconnectCountdown();
         showBannerNow();
@@ -221,13 +245,21 @@ export const appOptions = {
     };
 
     const joinLobby = (id: string) => {
+      pendingLobbyId = id;
       socket.emit("join", id, userId, sessionId, (joinedId: string | null) => {
         if (!joinedId) {
-          alert("Failed to create or join lobby. Please try again later.");
+          if (!joinErrorShown) {
+            alert("Failed to create or join lobby. Please try again later.");
+            joinErrorShown = true;
+          }
+          joinRetryOnly = true;
           startReconnectCountdown();
           showBannerNow();
           return;
         }
+        pendingLobbyId = null;
+        joinErrorShown = false;
+        markHealthy();
         location.hash = joinedId;
         this.currentLobbyId = joinedId;
         this.myId = socket.id ?? null;
@@ -238,25 +270,16 @@ export const appOptions = {
       });
     };
 
-    joinLobby(lobbyId);
-
     socket.on("connect", () => {
-      const hadPendingDisconnect = this.disconnectTimer !== null;
-      if (this.disconnectTimer !== null) {
-        clearTimeout(this.disconnectTimer);
-        this.disconnectTimer = null;
-      }
-      const wasDisconnected = this.disconnected;
-      stopReconnectCountdown();
-      this.disconnected = false;
-      reconnectAttempt = 0;
-      if ((wasDisconnected || hadPendingDisconnect) && this.currentLobbyId) {
-        joinLobby(this.currentLobbyId);
-      }
+      markHealthy();
+      const target =
+        pendingLobbyId !== null ? pendingLobbyId : this.currentLobbyId ? this.currentLobbyId : null;
+      if (target !== null) joinLobby(target);
     });
 
     socket.on("disconnect", () => {
       if (this.destroyed) return;
+      joinRetryOnly = false;
       startReconnectCountdown();
       if (this.disconnected) return;
       armBannerTimer();
@@ -266,18 +289,20 @@ export const appOptions = {
     // client would sit there silently after a failed initial connect.
     socket.on("connect_error", () => {
       if (this.destroyed) return;
+      joinRetryOnly = false;
       startReconnectCountdown();
       armBannerTimer();
     });
 
     const onOffline = () => {
+      joinRetryOnly = false;
       socket.disconnect();
       startReconnectCountdown();
       showBannerNow();
     };
     const onOnline = () => {
       socket.connect();
-      startReconnectCountdown();
+      if (!socket.connected) startReconnectCountdown();
     };
     this.offlineHandler = onOffline;
     this.onlineHandler = onOnline;
@@ -292,6 +317,7 @@ export const appOptions = {
         if (socket.connected) {
           sendHeartbeat();
         } else {
+          joinRetryOnly = false;
           socket.connect();
           startReconnectCountdown();
         }
@@ -326,6 +352,8 @@ export const appOptions = {
     this.heartbeatInterval = setInterval(() => {
       sendHeartbeat();
     }, HEARTBEAT_INTERVAL_MS);
+
+    if (socket.connected) joinLobby(initialLobbyId);
   },
   beforeUnmount(this: AppData) {
     this.destroyed = true;
@@ -334,6 +362,10 @@ export const appOptions = {
     }
     if (this.rateLimitTimer) {
       clearTimeout(this.rateLimitTimer);
+    }
+    if (this.nameUpdateTimer !== null) {
+      clearTimeout(this.nameUpdateTimer);
+      this.nameUpdateTimer = null;
     }
     if (this.disconnectTimer !== null) {
       clearTimeout(this.disconnectTimer);
@@ -366,9 +398,15 @@ export const appOptions = {
     },
     updateName(this: AppData): void {
       localStorage.setItem("qp-name", this.name);
-      if (this.currentLobbyId && this.socket) {
-        this.socket.emit("setName", this.currentLobbyId, this.name);
+      if (this.nameUpdateTimer !== null) {
+        clearTimeout(this.nameUpdateTimer);
       }
+      this.nameUpdateTimer = setTimeout(() => {
+        this.nameUpdateTimer = null;
+        if (this.currentLobbyId && this.socket?.connected) {
+          this.socket.emit("setName", this.currentLobbyId, this.name);
+        }
+      }, NAME_UPDATE_DEBOUNCE_MS);
     },
     updatePO(this: AppData): void {
       if (this.currentLobbyId && this.socket) {

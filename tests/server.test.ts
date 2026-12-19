@@ -8,6 +8,9 @@ import {
   lobbies,
   socketLimiter,
   lobbyCreationTracker,
+  handshakeTracker,
+  HANDSHAKE_LIMIT,
+  canOpenConnection,
   isValidLobbyId,
   isValidUserId,
   sanitizeName,
@@ -116,6 +119,7 @@ beforeEach(() => {
   socketLimiter.clear();
   // Clear lobby creation tracker
   lobbyCreationTracker.clear();
+  handshakeTracker.clear();
 });
 
 // ============================================================================
@@ -183,14 +187,16 @@ describe("Lobby Lifecycle", () => {
     await disconnect(client);
   });
 
-  it("caps lobby size at MAX_PARTICIPANTS", async () => {
+  it("caps lobby size at MAX_PARTICIPANTS and lets a member replace their own slot", async () => {
     const lobbyId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const userId = "12121212-1212-1212-1212-121212121212";
+    const sessionId = "13131313-1313-1313-1313-131313131313";
     const clients: ReturnType<typeof createSocket>[] = [];
 
     // First client creates the lobby
     const first = createSocket();
     await connect(first);
-    const createdId = await join(first, lobbyId);
+    const createdId = await join(first, lobbyId, userId, sessionId);
     expect(createdId).toBe(lobbyId);
     clients.push(first);
 
@@ -205,7 +211,16 @@ describe("Lobby Lifecycle", () => {
 
     expect(Object.keys(lobbies[lobbyId as string].participants)).toHaveLength(MAX_PARTICIPANTS);
 
-    // Next join should fail
+    // A reconnect with the same identity replaces its own slot even when full.
+    const refreshed = createSocket();
+    await connect(refreshed);
+    expect(await join(refreshed, lobbyId, userId, sessionId)).toBe(lobbyId);
+    expect(Object.keys(lobbies[lobbyId as string].participants)).toHaveLength(MAX_PARTICIPANTS);
+    expect(lobbies[lobbyId as string].participants[first.id as string]).toBeUndefined();
+    expect(lobbies[lobbyId as string].participants[refreshed.id as string]).toBeTruthy();
+    clients.push(refreshed);
+
+    // Next new participant is still rejected
     const overflow = createSocket();
     await connect(overflow);
     const overflowId = await join(overflow, lobbyId);
@@ -381,44 +396,6 @@ describe("Estimation Flow", () => {
     await disconnect(client);
   });
 
-  it("canReveal is true when not all non-PO participants have estimated", async () => {
-    const clientA = createSocket();
-    await connect(clientA);
-    const lobbyId = await join(clientA);
-
-    const clientB = createSocket();
-    await connect(clientB);
-    await join(clientB, lobbyId as string);
-
-    // Only A estimates; B chooses not to.
-    clientA.emit("estimate", lobbyId, 5);
-    const state = await waitForState(clientA);
-    expect(state?.canReveal).toBe(true);
-
-    await disconnect(clientA);
-    await disconnect(clientB);
-  });
-
-  it("canReveal is true when all non-PO participants have estimated", async () => {
-    const clientA = createSocket();
-    await connect(clientA);
-    const lobbyId = await join(clientA);
-
-    const clientB = createSocket();
-    await connect(clientB);
-    await join(clientB, lobbyId as string);
-
-    clientA.emit("estimate", lobbyId, 5);
-    await waitForState(clientA);
-
-    clientB.emit("estimate", lobbyId, 8);
-    const state = await waitForState(clientA);
-    expect(state?.canReveal).toBe(true);
-
-    await disconnect(clientA);
-    await disconnect(clientB);
-  });
-
   it("reveal shows all estimates and disables further estimation", async () => {
     const clientA = createSocket();
     await connect(clientA);
@@ -541,8 +518,7 @@ describe("PO Role", () => {
     await connect(poClient);
     const lobbyId = await join(poClient);
     poClient.emit("setPO", lobbyId, true);
-    const state = await waitForState(poClient);
-    expect(state?.canReveal).toBe(true);
+    await waitForState(poClient);
 
     poClient.emit("reveal", lobbyId);
     const revealed = await waitForState(poClient);
@@ -802,28 +778,6 @@ describe("Connection Status", () => {
     await disconnect(clientA);
   });
 
-  it("canReveal is true when all active non-POs estimated, ignoring ghosts", async () => {
-    const active = createSocket();
-    await connect(active);
-    const lobbyId = await join(active);
-
-    const ghost = createSocket();
-    await connect(ghost);
-    await join(ghost, lobbyId as string);
-    await waitForState(ghost);
-
-    // Disconnect ghost - it becomes a participant with no estimate
-    await disconnect(ghost);
-    await new Promise((r) => setTimeout(r, 100));
-
-    // The active client should be able to reveal even though the ghost has not estimated
-    active.emit("estimate", lobbyId, 5);
-    const state = await waitForState(active);
-    expect(state?.canReveal).toBe(true);
-
-    await disconnect(active);
-  });
-
   it("allows reveal when the only un-estimated non-PO is a ghost", async () => {
     const clientA = createSocket();
     await connect(clientA);
@@ -851,9 +805,6 @@ describe("Connection Status", () => {
   });
 
   it("keeps reveal available after a same-session self-prune", async () => {
-    // Two active non-POs, neither has estimated. A's tab "refreshes" -
-    // the old A entry is pruned and a fresh A is added. canReveal should
-    // stay true regardless of estimates.
     const userId = "cccccccc-cccc-cccc-cccc-cccccccccccc";
     const sessionId = "dddddddd-dddd-dddd-dddd-dddddddddddd";
 
@@ -872,17 +823,11 @@ describe("Connection Status", () => {
     const statePromise = waitForState(a2);
     await join(a2, lobbyId as string, userId, sessionId);
     const stateAfterRefresh = await statePromise;
-    expect(stateAfterRefresh?.canReveal).toBe(true);
+    expect(stateAfterRefresh?.participants).toHaveLength(2);
 
-    // The new A tab estimates; B is still active and un-estimated.
-    a2.emit("estimate", lobbyId, 3);
-    const stateAfterEstimate = await waitForState(a2);
-    expect(stateAfterEstimate?.canReveal).toBe(true);
-
-    // B estimates too — now both active non-POs have estimated.
-    b.emit("estimate", lobbyId, 5);
-    const stateAfterB = await waitForState(b);
-    expect(stateAfterB?.canReveal).toBe(true);
+    a2.emit("reveal", lobbyId);
+    const state = await waitForState(a2);
+    expect(state?.revealed).toBe(true);
 
     await disconnect(a2);
     await disconnect(b);
@@ -1379,12 +1324,9 @@ describe("Authorization & Security Regressions", () => {
       await waitForState(clientA);
     }
 
-    expect(getLobbyState(lobbyId as string)?.canReveal).toBe(true);
-
     clientA.emit("reveal", lobbyId);
     const state = await waitForState(clientA);
     expect(state?.revealed).toBe(true);
-    expect(state?.canReveal).toBe(false);
     expect(state?.participants.find((p) => p.id === clientA.id)?.estimate).toBe(estimate);
     expect(state?.participants.find((p) => p.id === clientB.id)?.estimate).toBeNull();
 
@@ -1451,9 +1393,16 @@ describe("HTTP Layer", () => {
   it("returns security headers via helmet", async () => {
     const res = await request(app).get("/");
     expect(res.headers["content-security-policy"]).toBeTruthy();
+    expect(res.headers["content-security-policy"]).not.toContain("upgrade-insecure-requests");
     expect(res.headers["strict-transport-security"]).toBeTruthy();
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.headers["x-frame-options"]).toBe("SAMEORIGIN");
+  });
+
+  it("does not count static assets toward the HTTP rate limit", async () => {
+    const requests = Array.from({ length: 210 }, () => request(app).get("/style.css"));
+    const responses = await Promise.all(requests);
+    expect(responses.every((res) => res.status === 200)).toBe(true);
   });
 
   it("returns 429 when HTTP rate limit is exceeded", async () => {
@@ -1762,6 +1711,24 @@ describe("getClientIp", () => {
   });
 });
 
+describe("Socket Handshake Rate Limiting", () => {
+  it("allows HANDSHAKE_LIMIT connections per IP per minute then blocks", () => {
+    for (let i = 0; i < HANDSHAKE_LIMIT; i++) {
+      expect(canOpenConnection("203.0.113.1")).toBe(true);
+    }
+    expect(canOpenConnection("203.0.113.1")).toBe(false);
+    expect(canOpenConnection("203.0.113.2")).toBe(true);
+  });
+
+  it("prunes expired handshake tracker entries", () => {
+    const ip = "203.0.113.3";
+    handshakeTracker.set(ip, { count: 5, resetTime: Date.now() - 1000 });
+
+    runPeriodicCleanup();
+    expect(handshakeTracker.has(ip)).toBe(false);
+  });
+});
+
 // ============================================================================
 // PRESENCE (BACKGROUND TABS)
 // ============================================================================
@@ -1833,8 +1800,7 @@ describe("Presence", () => {
     await waitForState(backgrounded);
 
     active.emit("estimate", lobbyId, ALLOWED_ESTIMATES[0]);
-    const state = await waitForState(active);
-    expect(state?.canReveal).toBe(true);
+    await waitForState(active);
 
     active.emit("reveal", lobbyId);
     const revealed = await waitForState(active);
