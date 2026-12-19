@@ -51,6 +51,7 @@ Notes:
 - `AUTO_START=false` prevents the server from binding on module load. It is used by `tests/server.test.ts` to run the server in-process. Do not set it for `npm start`.
 - The running server keeps serving its in-memory code. After a `git pull`, `git merge`, or PR merge, restart the server to pick up changes.
 - **Dockerfile Node version must match `.node-version`** — when bumping the Node version, update both `.node-version` and the image tag in `Dockerfile:1`. A mismatch between the two means the container runs a different runtime than development/CI.
+- **Do not re-enable `upgrade-insecure-requests` in Helmet's CSP** — self-hosting defaults to plain HTTP, so browsers would upgrade the CSS/JS/Socket.IO assets to HTTPS and fail to load.
 
 ## Requirements
 
@@ -97,6 +98,7 @@ For the full design rationale and trade-offs, see
 11. The client heartbeat (5 s cadence) is **acknowledged** by the server. A missing ack after **8 s** proves the link is half-open and the client forces a reconnect.
 12. **Presence never blocks Reveal or Reset.** Estimates from `offline` and `away` participants still count if they already cast one.
 13. Ghost participants are rendered with reduced opacity and a strikethrough name (`(offline)`); backgrounded participants show `(tab in background)` on a dashed card.
+14. A failed join is retried through the same backoff loop; the pending lobby ID is remembered so a reconnect also retries it, and the banner clears only after the join succeeds.
 
 ### Product Owner (PO) Role
 
@@ -140,7 +142,7 @@ Tests use **Vitest** + **Socket.IO client** + **Supertest**. They run against th
 
 `tests/server.test.ts` covers:
 
-- **Lobby Lifecycle**: creation, joining, UUID validation, prototype-pollution resistance, max-participants cap, disconnect cleanup
+- **Lobby Lifecycle**: creation, joining, UUID validation, prototype-pollution resistance, max-participants cap, own-slot replacement on reconnect, disconnect cleanup
 - **Estimation Flow**: allowed values, value whitelist, changing mind before reveal, optional estimates, reset behavior, multi-round support
 - **PO Role**: self-assignment, reveal in PO-only lobbies, server-side estimate blocking
 - **State Redaction**: hidden votes show `✓`/`?`, own estimate visible, no raw value leakage before reveal
@@ -149,14 +151,14 @@ Tests use **Vitest** + **Socket.IO client** + **Supertest**. They run against th
 - **Away/Offline Gating**: backgrounded and offline participants do not block Reveal or Reset
 - **Heartbeat**: timestamp refresh, rate limit, ack callback, presence-aware timeout
 - **Rejoin State Carry-Over**: name, PO status and estimate survive a reconnect of the same session or user
-- **Reconnect Loop**: exponential backoff (1 s → 15 s, jitter), 8 s heartbeat-ack timeout forces a reconnect, tab becoming visible probes immediately
+- **Reconnect Loop**: exponential backoff (1 s → 15 s, jitter), 8 s heartbeat-ack timeout forces a reconnect, failed joins retry, tab becoming visible probes immediately, `online` while connected does not start a loop
 - **Rejoin Identity**: stable `qp-user-id` in localStorage plus per-tab `qp-session-id` in sessionStorage; stale participants from the same user/session are pruned on join; active participants from other tabs with the same `qp-user-id` are kept
 - **Browser Offline/Online Signals**: `offline` shows banner immediately with a retry countdown, `online` proactively calls `socket.connect()`
-- **Name Sanitization**: HTML metacharacter stripping, 15-char truncation
+- **Name Sanitization**: HTML metacharacter stripping, 15-char truncation, debounced `setName`
 - **Rate Limiting**: join, estimate, reveal, reset, setName per-socket limits
 - **Authorization / Security Regressions**: non-participants blocked from reveal, reset, setName, setPO, estimate; participants can reveal with partial or no estimates
 - **Multi-Lobby**: parallel lobby membership
-- **HTTP Layer**: static files, security headers, HTTP 429 rate limit
+- **HTTP Layer**: static files, plain-HTTP-compatible security headers, static-to-page rate limit isolation, HTTP 429 page limit, Socket.IO handshake limit
 - **Utilities**: `isValidLobbyId`, `sanitizeName`, `getClientIp` (with `TRUST_PROXY` env)
 
 ### After Any Code Change

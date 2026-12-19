@@ -1,5 +1,5 @@
 import express, { Request, Response, NextFunction } from "express";
-import { createServer } from "http";
+import { createServer, type IncomingMessage } from "http";
 import { Server as SocketIOServer, Socket } from "socket.io";
 import { randomUUID } from "crypto";
 import path from "path";
@@ -13,7 +13,9 @@ if (process.env.TRUST_PROXY === "true") {
 }
 
 const httpServer = createServer(app);
-const io = new SocketIOServer(httpServer);
+const io = new SocketIOServer(httpServer, {
+  allowRequest: allowSocketRequest,
+});
 
 // Security headers
 app.use(
@@ -24,6 +26,8 @@ app.use(
         scriptSrc: ["'self'", "'unsafe-eval'"],
         styleSrc: ["'self'", "'unsafe-inline'"],
         connectSrc: ["'self'"],
+        // Self-hosting defaults to plain HTTP; upgrading assets to HTTPS breaks it.
+        "upgrade-insecure-requests": null,
       },
     },
     hsts: {
@@ -40,6 +44,8 @@ const httpLimiter = rateLimit({
   limit: 200,
   standardHeaders: true,
   legacyHeaders: false,
+  // Static assets are cheap; a shared-NAT office must not exhaust the page budget.
+  skip: (req: Request) => req.path !== "/" && req.path !== "/index.html",
   handler: (_req: Request, res: Response, _next: NextFunction, options: { windowMs: number }) => {
     res.setHeader("Retry-After", Math.ceil(options.windowMs / 1000));
     res.status(429).json({ error: "Too many requests, please try again later." });
@@ -116,10 +122,8 @@ interface ClientParticipant {
 
 interface LobbyState {
   lobbyId: string;
-  id: string;
   revealed: boolean;
   participants: ClientParticipant[];
-  canReveal: boolean;
 }
 
 const lobbies: Record<string, Lobby> = Object.create(null);
@@ -153,33 +157,72 @@ function isValidUserId(id: unknown): boolean {
   return typeof id === "string" && id.length <= 64 && USER_ID_PATTERN.test(id);
 }
 
-function getClientIp(socket: Socket): string {
+function resolveClientIp(
+  address: string | undefined,
+  headers: Record<string, string | string[] | undefined>,
+): string {
   if (process.env.TRUST_PROXY === "true") {
-    const forwarded = socket.handshake.headers["x-forwarded-for"];
+    const forwarded = headers["x-forwarded-for"];
     if (forwarded) {
       const ips = String(forwarded)
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      return ips[ips.length - 1] || socket.handshake.address;
+      return ips[ips.length - 1] || address || "";
     }
   }
-  return socket.handshake.address;
+  return address || "";
+}
+
+function getClientIp(socket: Socket): string {
+  return resolveClientIp(socket.handshake.address, socket.handshake.headers);
+}
+
+function getRequestIp(req: IncomingMessage): string {
+  return resolveClientIp(req.socket.remoteAddress, req.headers);
+}
+
+const HANDSHAKE_LIMIT = 200;
+const HANDSHAKE_WINDOW_MS = 60_000;
+const handshakeTracker = new Map<string, LobbyCreationEntry>();
+
+function consumeRateLimit(
+  tracker: Map<string, LobbyCreationEntry>,
+  key: string,
+  limit: number,
+  windowMs: number,
+): boolean {
+  const now = Date.now();
+  const entry = tracker.get(key);
+  if (!entry || now > entry.resetTime) {
+    tracker.set(key, { count: 1, resetTime: now + windowMs });
+    return true;
+  }
+  if (entry.count >= limit) return false;
+  entry.count++;
+  return true;
+}
+
+function canOpenConnection(ip: string): boolean {
+  return consumeRateLimit(handshakeTracker, ip, HANDSHAKE_LIMIT, HANDSHAKE_WINDOW_MS);
+}
+
+function allowSocketRequest(
+  req: IncomingMessage,
+  callback: (err: string | null | undefined, success: boolean) => void,
+): void {
+  if (!canOpenConnection(getRequestIp(req))) {
+    callback("Too many connection attempts", false);
+    return;
+  }
+  callback(null, true);
 }
 
 // Lobby creation rate limiting
 const lobbyCreationTracker = new Map<string, LobbyCreationEntry>();
 
 function canCreateLobby(ip: string): boolean {
-  const now = Date.now();
-  const entry = lobbyCreationTracker.get(ip);
-  if (!entry || now > entry.resetTime) {
-    lobbyCreationTracker.set(ip, { count: 1, resetTime: now + 60_000 });
-    return true;
-  }
-  if (entry.count >= 10) return false;
-  entry.count++;
-  return true;
+  return consumeRateLimit(lobbyCreationTracker, ip, 10, 60_000);
 }
 
 function sanitizeName(name: unknown): string {
@@ -333,9 +376,11 @@ function runPeriodicCleanup(now = Date.now()): void {
       delete lobbies[id];
     }
   });
-  for (const [ip, entry] of lobbyCreationTracker) {
-    if (now > entry.resetTime) {
-      lobbyCreationTracker.delete(ip);
+  for (const tracker of [lobbyCreationTracker, handshakeTracker]) {
+    for (const [key, entry] of tracker) {
+      if (now > entry.resetTime) {
+        tracker.delete(key);
+      }
     }
   }
 }
@@ -346,7 +391,6 @@ function getLobbyState(lobbyId: string, viewerSocketId: string | null = null): L
   const lobby = lobbies[lobbyId];
   if (!lobby) return null;
   const rawParticipants = Object.values(lobby.participants);
-  const canReveal = !lobby.revealed;
   const participants: ClientParticipant[] = rawParticipants.map((p) => ({
     id: p.id,
     name: p.name,
@@ -356,7 +400,7 @@ function getLobbyState(lobbyId: string, viewerSocketId: string | null = null): L
     estimate:
       lobby.revealed || p.id === viewerSocketId ? p.estimate : p.estimate !== null ? "✓" : "?",
   }));
-  return { lobbyId: lobby.id, id: lobby.id, revealed: lobby.revealed, participants, canReveal };
+  return { lobbyId: lobby.id, revealed: lobby.revealed, participants };
 }
 
 function broadcast(lobbyId: string): void {
@@ -447,18 +491,7 @@ io.on("connection", (socket: Socket) => {
       });
     }
 
-    if (Object.keys(lobbies[resolvedLobbyId].participants).length >= MAX_PARTICIPANTS) {
-      logSecurity("warn", "Lobby full", { lobbyId: resolvedLobbyId, socketId: socket.id });
-      return reply(null);
-    }
-
-    socket.join(resolvedLobbyId);
-    let set = socketLobbies.get(socket.id);
-    if (!set) {
-      set = new Set<string>();
-      socketLobbies.set(socket.id, set);
-    }
-    set.add(resolvedLobbyId);
+    const lobby = lobbies[resolvedLobbyId];
 
     if (resolvedUserId) {
       // Prune stale participants of the same user, but carry their state over
@@ -466,8 +499,8 @@ io.on("connection", (socket: Socket) => {
       // wipe a vote that was already cast.
       let sessionMatch: CarriedParticipantState | null = null;
       let ghostMatch: CarriedParticipantState | null = null;
-      for (const participantSocketId of Object.keys(lobbies[resolvedLobbyId].participants)) {
-        const existing = lobbies[resolvedLobbyId].participants[participantSocketId];
+      for (const participantSocketId of Object.keys(lobby.participants)) {
+        const existing = lobby.participants[participantSocketId];
         const sameRejoiningSession =
           resolvedSessionId !== null &&
           existing.userId === resolvedUserId &&
@@ -480,20 +513,33 @@ io.on("connection", (socket: Socket) => {
             po: existing.po,
             estimate: existing.estimate,
           };
-          delete lobbies[resolvedLobbyId].participants[participantSocketId];
+          delete lobby.participants[participantSocketId];
         } else if (sameUserGhost) {
           ghostMatch = ghostMatch ?? {
             name: existing.name,
             po: existing.po,
             estimate: existing.estimate,
           };
-          delete lobbies[resolvedLobbyId].participants[participantSocketId];
+          delete lobby.participants[participantSocketId];
         }
       }
       carried = sessionMatch ?? ghostMatch;
     }
 
-    lobbies[resolvedLobbyId].participants[socket.id] = {
+    if (Object.keys(lobby.participants).length >= MAX_PARTICIPANTS) {
+      logSecurity("warn", "Lobby full", { lobbyId: resolvedLobbyId, socketId: socket.id });
+      return reply(null);
+    }
+
+    socket.join(resolvedLobbyId);
+    let set = socketLobbies.get(socket.id);
+    if (!set) {
+      set = new Set<string>();
+      socketLobbies.set(socket.id, set);
+    }
+    set.add(resolvedLobbyId);
+
+    lobby.participants[socket.id] = {
       id: socket.id,
       userId: resolvedUserId,
       sessionId: resolvedSessionId,
@@ -628,6 +674,9 @@ export {
   lobbies,
   socketLimiter,
   lobbyCreationTracker,
+  handshakeTracker,
+  HANDSHAKE_LIMIT,
+  canOpenConnection,
   isValidLobbyId,
   isValidUserId,
   sanitizeName,

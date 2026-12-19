@@ -48,8 +48,8 @@ on a fresh socket → the old one is pruned).
 1. On socket `disconnect` or heartbeat timeout, the participant is
    kept as a **ghost** (`connected: false`) for `GHOST_TIMEOUT = 60 s`
    instead of being removed.
-2. `canReveal` and `reveal` ignore ghosts. A single dropped connection
-   no longer blocks the round.
+2. `reveal` ignores ghosts (and works even when estimates are missing). A
+   dropped connection no longer blocks the round.
 3. `runPeriodicCleanup` prunes ghosts older than `GHOST_TIMEOUT`.
 4. `HEARTBEAT_TIMEOUT = 15 s` for foreground tabs, `90 s` for
    backgrounded tabs (see ADR-0003). A real disconnect still ghosts

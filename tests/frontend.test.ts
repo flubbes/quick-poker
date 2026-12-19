@@ -178,6 +178,25 @@ describe("Frontend", () => {
     wrapper2.unmount();
   });
 
+  it("replaces malformed stored ids with strict UUIDs on mount", async () => {
+    localStorageData["qp-user-id"] = "a".repeat(36);
+    sessionStorageData["qp-session-id"] = "-".repeat(36);
+    const appOptions = await loadAppOptions();
+    const wrapper = mount(appOptions);
+    await flushPromises();
+
+    const strictUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    expect(localStorageData["qp-user-id"]).toMatch(strictUuid);
+    expect(sessionStorageData["qp-session-id"]).toMatch(strictUuid);
+
+    const joinCall = (mockSocket.emit as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0] === "join",
+    );
+    expect(joinCall?.[2]).toMatch(strictUuid);
+    expect(joinCall?.[3]).toMatch(strictUuid);
+    wrapper.unmount();
+  });
+
   it("sets location hash and emits setName after join callback", async () => {
     const appOptions = await loadAppOptions();
     mount(appOptions);
@@ -216,6 +235,80 @@ describe("Frontend", () => {
     );
   });
 
+  it("retries a failed join with backoff and recovers once join succeeds", async () => {
+    vi.useFakeTimers();
+    const appOptions = await loadAppOptions();
+    mockSocket.connected = false;
+    const wrapper = mount(appOptions);
+    await flushPromises();
+
+    expect(mockSocket.emit).not.toHaveBeenCalledWith(
+      "join",
+      expect.any(String),
+      expect.any(String),
+      expect.any(String),
+      expect.any(Function),
+    );
+
+    mockSocket.connected = true;
+    mockSocket.trigger("connect");
+    await flushPromises();
+    expect(mockSocket.emit).toHaveBeenCalledWith(
+      "join",
+      "",
+      expect.any(String),
+      expect.any(String),
+      expect.any(Function),
+    );
+
+    mockSocket.triggerCallback("join", null);
+    await flushPromises();
+    expect((globalThis as any).alert).toHaveBeenCalledTimes(1);
+    expect(wrapper.find(".reconnecting-banner").exists()).toBe(true);
+
+    vi.advanceTimersByTime(1100);
+    await flushPromises();
+    const joinCallsAfterRetry = (mockSocket.emit as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call) => call[0] === "join",
+    );
+    expect(joinCallsAfterRetry).toHaveLength(2);
+
+    mockSocket.triggerCallback("join", "lobby-1");
+    await flushPromises();
+    expect(wrapper.find(".reconnecting-banner").exists()).toBe(false);
+    expect((wrapper.vm as any).currentLobbyId).toBe("lobby-1");
+    expect((globalThis as any).alert).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(16_000);
+    await flushPromises();
+    expect(
+      (mockSocket.emit as ReturnType<typeof vi.fn>).mock.calls.filter((call) => call[0] === "join"),
+    ).toHaveLength(2);
+    wrapper.unmount();
+  });
+
+  it("retries an initial join when the connection drops before it succeeds", async () => {
+    vi.useFakeTimers();
+    const appOptions = await loadAppOptions();
+    const wrapper = mount(appOptions);
+    await flushPromises();
+
+    mockSocket.connected = false;
+    mockSocket.trigger("disconnect");
+    await flushPromises();
+
+    mockSocket.connected = true;
+    mockSocket.trigger("connect");
+    await flushPromises();
+
+    const joinCalls = (mockSocket.emit as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call) => call[0] === "join",
+    );
+    expect(joinCalls).toHaveLength(2);
+    expect(joinCalls[1][1]).toBe("");
+    wrapper.unmount();
+  });
+
   it("reads name from localStorage on init", async () => {
     localStorageData["qp-name"] = "Bob";
     const appOptions = await loadAppOptions();
@@ -239,13 +332,11 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
         { id: "other-id", name: "Bob", estimate: null, po: true, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -265,14 +356,12 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
         { id: "other-id", name: "Bob", estimate: "✓", po: false, connected: true },
         { id: "third-id", name: "Carol", estimate: "?", po: false, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -292,13 +381,11 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: true,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
         { id: "other-id", name: "Bob", estimate: 8, po: false, connected: true },
       ],
-      canReveal: true,
     });
     await flushPromises();
 
@@ -317,12 +404,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-2",
-      id: "lobby-2",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: false, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -339,12 +424,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: true, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -366,12 +449,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: false, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -389,12 +470,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: true, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -411,12 +490,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: false, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -436,12 +513,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: true,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
       ],
-      canReveal: true,
     });
     await flushPromises();
 
@@ -459,12 +534,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -477,7 +550,7 @@ describe("Frontend", () => {
   // REVEAL / RESET BUTTON
   // ========================================================================
 
-  it("shows Reveal when not revealed and canReveal", async () => {
+  it("shows Reveal when not revealed", async () => {
     const appOptions = await loadAppOptions();
     const wrapper = mount(appOptions);
     await flushPromises();
@@ -487,12 +560,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
       ],
-      canReveal: true,
     });
     await flushPromises();
 
@@ -513,13 +584,11 @@ describe("Frontend", () => {
 
       mockSocket.trigger("state", {
         lobbyId: "lobby-1",
-        id: "lobby-1",
         revealed: false,
         participants: [
           { id: "mock-socket-id", name: "Alice", estimate, po: false, connected: true },
           { id: "other-socket-id", name: "Bob", estimate: "?", po: false, connected: true },
         ],
-        canReveal: false,
       });
       await flushPromises();
 
@@ -540,12 +609,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: true,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
       ],
-      canReveal: true,
     });
     await flushPromises();
 
@@ -564,12 +631,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
       ],
-      canReveal: true,
     });
     await flushPromises();
 
@@ -587,12 +652,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: true,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
       ],
-      canReveal: true,
     });
     await flushPromises();
 
@@ -627,19 +690,54 @@ describe("Frontend", () => {
     expect(wrapper.find(".modal").exists()).toBe(false);
   });
 
-  it("persists name to localStorage and emits setName", async () => {
+  it("persists name immediately and debounces setName", async () => {
+    vi.useFakeTimers();
     const appOptions = await loadAppOptions();
     const wrapper = mount(appOptions);
     await flushPromises();
 
     mockSocket.triggerCallback("join", "lobby-1");
     await flushPromises();
+    (mockSocket.emit as ReturnType<typeof vi.fn>).mockClear();
 
     (wrapper.vm as any).name = "NewName";
     (wrapper.vm as any).updateName();
-
     expect(localStorageData["qp-name"]).toBe("NewName");
+    expect(mockSocket.emit).not.toHaveBeenCalledWith("setName", "lobby-1", "NewName");
+
+    vi.advanceTimersByTime(299);
+    await flushPromises();
+    expect(mockSocket.emit).not.toHaveBeenCalledWith("setName", "lobby-1", "NewName");
+
+    vi.advanceTimersByTime(1);
+    await flushPromises();
     expect(mockSocket.emit).toHaveBeenCalledWith("setName", "lobby-1", "NewName");
+    wrapper.unmount();
+  });
+
+  it("sends one setName for rapid typing of a 15-character name", async () => {
+    vi.useFakeTimers();
+    const appOptions = await loadAppOptions();
+    const wrapper = mount(appOptions);
+    await flushPromises();
+
+    mockSocket.triggerCallback("join", "lobby-1");
+    await flushPromises();
+    (mockSocket.emit as ReturnType<typeof vi.fn>).mockClear();
+
+    for (let i = 1; i <= 15; i++) {
+      (wrapper.vm as any).name = "a".repeat(i);
+      (wrapper.vm as any).updateName();
+    }
+    vi.advanceTimersByTime(300);
+    await flushPromises();
+
+    const setNameCalls = (mockSocket.emit as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (call) => call[0] === "setName",
+    );
+    expect(setNameCalls).toHaveLength(1);
+    expect(setNameCalls[0][2]).toBe("a".repeat(15));
+    wrapper.unmount();
   });
 
   it("emits setPO when PO checkbox changes", async () => {
@@ -1063,7 +1161,6 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         {
@@ -1075,7 +1172,6 @@ describe("Frontend", () => {
           presence: "active",
         },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -1102,7 +1198,6 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         {
@@ -1114,7 +1209,6 @@ describe("Frontend", () => {
           presence: "away",
         },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -1135,7 +1229,6 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         {
@@ -1147,7 +1240,6 @@ describe("Frontend", () => {
           presence: "offline",
         },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -1166,13 +1258,11 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: 5, po: false, connected: true },
         { id: "other-id", name: "Bob", estimate: null, po: false, connected: false },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -1289,6 +1379,30 @@ describe("Frontend", () => {
 
     window.dispatchEvent(new Event("online"));
     expect(connectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("online does not start a reconnect loop while the socket is connected", async () => {
+    vi.useFakeTimers();
+    const appOptions = await loadAppOptions();
+    const wrapper = mount(appOptions);
+    await flushPromises();
+
+    mockSocket.triggerCallback("join", "lobby-1");
+    await flushPromises();
+
+    mockSocket.connected = true;
+    const connectSpy = vi.fn();
+    mockSocket.connect = connectSpy;
+
+    window.dispatchEvent(new Event("online"));
+    await flushPromises();
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect((wrapper.vm as any).reconnectInterval).toBeNull();
+
+    vi.advanceTimersByTime(16_000);
+    await flushPromises();
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 
   it("countdown is cleared on successful connect — no second auto-retry cycle", async () => {
@@ -1510,12 +1624,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: true, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -1536,12 +1648,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: false, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
 
@@ -1567,12 +1677,10 @@ describe("Frontend", () => {
 
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: true, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
     expect(localStorageData["qp-user-po"]).toBe("1");
@@ -1611,12 +1719,10 @@ describe("Frontend", () => {
     (wrapper1.vm as any).updatePO();
     mockSocket.trigger("state", {
       lobbyId: "lobby-1",
-      id: "lobby-1",
       revealed: false,
       participants: [
         { id: "mock-socket-id", name: "Alice", estimate: null, po: false, connected: true },
       ],
-      canReveal: false,
     });
     await flushPromises();
     expect(localStorageData["qp-user-po"]).toBeUndefined();
