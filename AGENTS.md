@@ -53,6 +53,7 @@ Notes:
 - **Dockerfile Node version must match `.node-version`** — when bumping the Node version, update both `.node-version` and the image tag in `Dockerfile:1`. A mismatch between the two means the container runs a different runtime than development/CI.
 - **Do not re-enable `upgrade-insecure-requests` in Helmet's CSP** — self-hosting defaults to plain HTTP, so browsers would upgrade the CSS/JS/Socket.IO assets to HTTPS and fail to load.
 - **Never bump the app version by hand** — `package.json` is the single source of truth and release-please updates it, `CHANGELOG.md`, and `.release-please-manifest.json`; see [Releases](#releases).
+- **Do not format `CHANGELOG.md`** — release-please generates and rewrites it in its own style, so `oxfmt` ignores it via `.oxfmtrc.json`.
 - **Release PRs do not run CI when opened with `GITHUB_TOKEN`** — GitHub suppresses workflows on PRs created by the built-in token. Add a `RELEASE_PLEASE_TOKEN` secret (PAT) to run CI on release PRs; the workflow uses it automatically when present. The repository setting "Allow GitHub Actions to create and approve pull requests" must stay enabled.
 
 ## Requirements
