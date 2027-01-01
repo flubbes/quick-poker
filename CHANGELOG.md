@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/flubbes/quick-poker/compare/v1.1.0...v1.1.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **deps:** update npm minor and patch updates ([7d024bd](https://github.com/flubbes/quick-poker/commit/7d024bd8ff2d2bd0d03e00cd098843f2cb20d1cb))
+
 ## [1.1.0](https://github.com/flubbes/quick-poker/compare/v1.0.0...v1.1.0) (2026-12-19)
 
 
