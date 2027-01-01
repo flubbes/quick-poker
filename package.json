@@ -19,7 +19,7 @@
     "express-rate-limit": "8.7.6",
     "helmet": "9.0.0",
     "socket.io": "4.8.4",
-    "vue": "3.5.48"
+    "vue": "3.5.49"
   },
   "devDependencies": {
     "@types/express": "5.0.6",
@@ -36,7 +36,7 @@
     "vitest": "5.1.2"
   },
   "overrides": {
-    "glob": "15.0.20",
-    "minimatch": "11.0.31"
+    "glob": "15.0.21",
+    "minimatch": "11.0.33"
   }
 }
